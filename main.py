@@ -47,12 +47,27 @@ def jpeg_dimensions(data):
         if data[pos] != 0xFF:
             raise ValueError("corrupt JPEG segment marker")
         marker = data[pos + 1]
-        if marker in (0xC0, 0xC1, 0xC2):
-            height, width = struct.unpack(">HH", data[pos + 5 : pos + 9])
-            return width, height
         if marker in (0xD9, 0xDA):
             break
         length = struct.unpack(">H", data[pos + 2 : pos + 4])[0]
+        if length < 2:
+            raise ValueError(
+                f"corrupt JPEG segment 0xFF{marker:02X} at offset {pos}: "
+                f"length {length} is smaller than its own length field"
+            )
+        if pos + 2 + length > len(data):
+            raise ValueError(
+                f"corrupt JPEG segment 0xFF{marker:02X} at offset {pos}: "
+                f"length {length} runs past the end of the {len(data)}-byte file"
+            )
+        if marker in (0xC0, 0xC1, 0xC2):
+            if length < 7:
+                raise ValueError(
+                    f"corrupt JPEG start-of-frame segment at offset {pos}: "
+                    f"length {length} is too short to hold the dimensions"
+                )
+            height, width = struct.unpack(">HH", data[pos + 5 : pos + 9])
+            return width, height
         pos += 2 + length
     raise ValueError("no start-of-frame segment found")
 
@@ -70,10 +85,22 @@ def main():
     digest = hashlib.sha256(data).hexdigest()
     if digest != EXPECTED_SHA256:
         raise ValueError(f"entry.jpg sha256 {digest} does not match the pinned picture")
-    os.makedirs(os.path.dirname(OUTPUT_PATH), exist_ok=True)
-    with open(OUTPUT_PATH, "wb") as handle:
-        handle.write(data)
-    os.chmod(OUTPUT_PATH, 0o644)
+    output_dir = os.path.dirname(OUTPUT_PATH)
+    os.makedirs(output_dir, exist_ok=True)
+    # Write to a temporary file in the same directory, then rename it
+    # over the destination so readers never see a half-written output.
+    temp_path = os.path.join(output_dir, ".entry.png.tmp")
+    try:
+        with open(temp_path, "wb") as handle:
+            handle.write(data)
+        os.chmod(temp_path, 0o644)
+        os.replace(temp_path, OUTPUT_PATH)
+    except BaseException:
+        try:
+            os.unlink(temp_path)
+        except OSError:
+            pass
+        raise
     print(f"wrote {OUTPUT_PATH}: {width}x{height} JPEG, {len(data)} bytes, sha256 {digest}")
 
 
